@@ -1,7 +1,8 @@
 import { initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
+import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 
-// 🔥 여기에 아까 복사한 firebaseConfig 붙여넣기!
+// 🔥 여기에 당신의 firebaseConfig 붙여넣기!
 const firebaseConfig = {
   apiKey: "AIzaSyAJMAk2ZFWgWgBeRWaG7DfOriG9uire4x4",
   authDomain: "bud-proj.firebaseapp.com",
@@ -14,3 +15,5 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
+export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
