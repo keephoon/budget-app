@@ -1,426 +1,216 @@
 import { useState, useEffect } from 'react';
-import { db, auth, googleProvider } from './firebase';
-import { signInWithPopup, signOut, onAuthStateChanged } from 'firebase/auth';
-import { collection, addDoc, query, where, getDocs, updateDoc, deleteDoc, doc, orderBy, Timestamp } from 'firebase/firestore';
-import { Chart as ChartJS, CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend } from 'chart.js';
-import { Line, Doughnut } from 'react-chartjs-2';
+import { useAuth } from './hooks/useAuth';
+import { useTransactions } from './hooks/useTransactions';
+import { useAccounts } from './hooks/useAccounts';
+import { useBudget } from './hooks/useBudget';
+import BottomNav from './components/BottomNav';
+import BottomSheet from './components/BottomSheet';
+import HomeTab from './components/HomeTab';
+import InputTab from './components/InputTab';
+import StatsTab from './components/StatsTab';
+import AssetsTab from './components/AssetsTab';
+import SettingsTab from './components/SettingsTab';
+import { getBusinessMonthStr, getBusinessWeek } from './utils/businessMonth';
+import { CSV_CATEGORY_MAP } from './utils/constants';
+import { Timestamp, collection, addDoc } from 'firebase/firestore';
+import { db } from './firebase';
 import './App.css';
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, ArcElement, Title, Tooltip, Legend);
+// DEV_MODE: ?dev 파라미터로 Firebase 없이 UI 확인
+const DEV_MODE = import.meta.env.DEV && new URLSearchParams(window.location.search).has('dev');
 
 function App() {
-  // 모든 useState를 먼저 선언 (조건 없이)
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const { user, loading: authLoading, login, logout } = useAuth();
+  const userId = DEV_MODE ? 'dev-user' : user?.uid;
+
+  const {
+    transactions, addTransaction, updateTransaction,
+    deleteTransaction, settleGroupPayment, loadTransactions
+  } = useTransactions(DEV_MODE ? null : userId);
+
+  const { accounts, addAccount, updateAccount, deleteAccount } = useAccounts(DEV_MODE ? null : userId);
+
+  const {
+    budget, recurring, updateTotalBudget, updateCategoryBudget,
+    addRecurring, removeRecurring, editRecurring,
+  } = useBudget(DEV_MODE ? null : userId);
+
   const [currentTab, setCurrentTab] = useState('home');
-  const [darkMode, setDarkMode] = useState(false);
-  const [transactions, setTransactions] = useState([]);
-  const [showDailyChart, setShowDailyChart] = useState(true);
-  const [showCategoryChart, setShowCategoryChart] = useState(true);
-  const [showTopSpending, setShowTopSpending] = useState(false);
-  
-  // 폼 상태
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [amount, setAmount] = useState('');
-  const [desc, setDesc] = useState('');
-  const [category, setCategory] = useState('식비');
-  const [paymentMethod, setPaymentMethod] = useState('체크카드');
-  const [inputType, setInputType] = useState('expense');
-  const [editId, setEditId] = useState(null);
-
-  const categories = ['식비', '교통', '쇼핑', '문화', '생활', '기타'];
-
-  // 위트있는 멘트 목록
-  const wittyMessages = [
-    (amount, desc) => `${user?.displayName?.split(' ')[0] || '당신'}님, 과연 ${amount.toLocaleString()}원의 ${desc}는 꼭 필요했을까요? 🤔`,
-    (amount, desc) => `${desc}에 쓴 ${amount.toLocaleString()}원이면 아프리카 어린이 ${Math.floor(amount / 30000)}명이 한 달을 살 수 있어요 😢`,
-    (amount, desc) => `어제의 ${desc} ${amount.toLocaleString()}원... 과연 막차가 끊겼기 때문일까요? 🚇`,
-    (amount, desc) => `${amount.toLocaleString()}원의 ${desc}를 참았더라면 지금쯤 치킨 ${Math.floor(amount / 20000)}마리를 먹을 수 있었을 텐데요 🍗`,
-    (amount, desc) => `${desc}에 ${amount.toLocaleString()}원... 미래의 ${user?.displayName?.split(' ')[0] || '당신'}이 현재의 ${user?.displayName?.split(' ')[0] || '당신'}을 원망하고 있어요 💸`,
-    (amount, desc) => `${amount.toLocaleString()}원의 ${desc}는 버블티 ${Math.floor(amount / 5500)}잔의 가치가 있었나요? ☕`,
-    (amount, desc) => `이번 주 ${desc}에 ${amount.toLocaleString()}원... 지갑이 당신을 배신자로 기억할 거예요 👛`,
-    (amount, desc) => `${desc} ${amount.toLocaleString()}원... 돼지저금통이 삐쳐서 도망갔어요 🐷💨`,
-    (amount, desc) => `과연 ${amount.toLocaleString()}원의 ${desc}가 당신의 행복지수를 ${Math.floor(amount / 10000)}% 올렸을까요? 📈`,
-    (amount, desc) => `${desc}에 ${amount.toLocaleString()}원 쓸 바에야 차라리 ${Math.floor(amount / 1000)}개의 복권을 사는 게 나았을지도... 🎰`
-  ];
-
-  // 모든 useEffect도 먼저 선언
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setLoading(false);
-      if (currentUser) {
-        loadTransactions(currentUser.uid);
-      }
-    });
-    return () => unsubscribe();
-  }, []);
+  const [showInputSheet, setShowInputSheet] = useState(false);
+  const [editTx, setEditTx] = useState(null);
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('darkMode') === 'true');
 
   useEffect(() => {
-    const saved = localStorage.getItem('darkMode');
-    if (saved) {
-      setDarkMode(saved === 'true');
-    }
-  }, []);
-
-  useEffect(() => {
-    if (darkMode) {
-      document.body.classList.add('dark-mode');
-    } else {
-      document.body.classList.remove('dark-mode');
-    }
+    document.body.classList.toggle('dark-mode', darkMode);
     localStorage.setItem('darkMode', darkMode);
   }, [darkMode]);
 
-  // 함수들
-  const handleLogin = async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (error) {
-      alert('로그인 실패: ' + error.message);
+  const handleTabChange = (tab) => {
+    if (tab === 'input') {
+      setEditTx(null);
+      setShowInputSheet(true);
+    } else {
+      setCurrentTab(tab);
     }
   };
 
-  const handleLogout = async () => {
-    try {
-      await signOut(auth);
-      setTransactions([]);
-    } catch (error) {
-      alert('로그아웃 실패: ' + error.message);
+  const handleSubmit = async (txData, editId) => {
+    if (editId) {
+      await updateTransaction(editId, txData);
+    } else {
+      await addTransaction(txData);
     }
+    setShowInputSheet(false);
+    setEditTx(null);
   };
 
-  const getBusinessMonthStr = (date) => {
-    let d = new Date(date);
-    let day = d.getDay();
-    if (day === 0) day = 7;
-    d.setDate(d.getDate() - day + 4);
-    return d.toISOString().slice(0, 7);
+  const handleEdit = (tx) => {
+    setEditTx(tx);
+    setShowInputSheet(true);
   };
 
-  const getBusinessMonthPeriod = (year, month) => {
-    let firstDayOfMonth = new Date(year, month, 1);
-    let day = firstDayOfMonth.getDay();
-    if (day === 0) day = 7;
-    let firstThursday = new Date(year, month, 1 + (4 - day + 7) % 7);
-    let startDate = new Date(firstThursday);
-    startDate.setDate(firstThursday.getDate() - 3);
-    
-    let lastDayOfMonth = new Date(year, month + 1, 0);
-    day = lastDayOfMonth.getDay();
-    if (day === 0) day = 7;
-    let lastThursday = new Date(year, month, lastDayOfMonth.getDate() - (day - 4 + 7) % 7);
-    let endDate = new Date(lastThursday);
-    endDate.setDate(lastThursday.getDate() + 3);
-    endDate.setHours(23, 59, 59, 999);
-    return { start: startDate, end: endDate };
-  };
-
-  const getBusinessWeek = (date) => {
-    const d = new Date(date);
-    const monthStr = getBusinessMonthStr(date);
-    const [year, month] = monthStr.split('-').map(Number);
-    const period = getBusinessMonthPeriod(year, month - 1);
-    const diffTime = d.getTime() - period.start.getTime();
-    const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-    return Math.floor(diffDays / 7) + 1;
-  };
-
-  const loadTransactions = async (userId) => {
-    try {
-      const currentMonth = getBusinessMonthStr(new Date());
-      const [year, month] = currentMonth.split('-').map(Number);
-      const period = getBusinessMonthPeriod(year, month - 1);
-
-      const q = query(
-        collection(db, `users/${userId}/transactions`),
-        where('date', '>=', Timestamp.fromDate(period.start)),
-        where('date', '<=', Timestamp.fromDate(period.end)),
-        orderBy('date', 'desc')
-      );
-      
-      const snapshot = await getDocs(q);
-      const data = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data(),
-        date: doc.data().date.toDate()
-      }));
-      
-      setTransactions(data);
-    } catch (error) {
-      console.error('데이터 로드 실패:', error);
-    }
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!user) return;
-    
-    const finalAmount = inputType === 'income' ? -Math.abs(Number(amount)) : Math.abs(Number(amount));
-    const dateObj = new Date(date);
-    
-    const data = {
-      date: Timestamp.fromDate(dateObj),
-      amount: finalAmount,
-      desc,
-      category,
-      paymentMethod,
-      businessMonth: getBusinessMonthStr(dateObj),
-      businessWeek: getBusinessWeek(dateObj),
-      createdAt: Timestamp.now()
-    };
-
-    try {
-      if (editId) {
-        await updateDoc(doc(db, `users/${user.uid}/transactions`, editId), data);
-      } else {
-        await addDoc(collection(db, `users/${user.uid}/transactions`), data);
-      }
-      
-      resetForm();
-      loadTransactions(user.uid);
-      setCurrentTab('home');
-    } catch (error) {
-      alert('저장 실패: ' + error.message);
-    }
-  };
-
-  const handleEdit = (transaction) => {
-    setEditId(transaction.id);
-    setDate(transaction.date.toISOString().split('T')[0]);
-    setAmount(Math.abs(transaction.amount));
-    setDesc(transaction.desc);
-    setCategory(transaction.category);
-    setPaymentMethod(transaction.paymentMethod);
-    setInputType(transaction.amount < 0 ? 'income' : 'expense');
-    setCurrentTab('input');
-  };
-
-  const handleDelete = async () => {
+  const handleDelete = async (id) => {
     if (!confirm('정말 삭제하시겠습니까?')) return;
-    if (!user) return;
-    
-    try {
-      await deleteDoc(doc(db, `users/${user.uid}/transactions`, editId));
-      resetForm();
-      loadTransactions(user.uid);
-    } catch (error) {
-      alert('삭제 실패: ' + error.message);
+    await deleteTransaction(id);
+  };
+
+  const handleSettle = (tx) => {
+    // TODO: 정산 모달 구현
+    alert(`정산 대기: ${(tx.groupPayment.total - tx.groupPayment.myShare).toLocaleString()}원`);
+  };
+
+  const handleBulkAdd = async (items) => {
+    let success = 0;
+    for (const item of items) {
+      try {
+        const dateObj = item.date ? new Date(item.date + 'T12:00:00') : new Date();
+        await addTransaction({
+          date: dateObj, amount: item.amount, desc: item.desc,
+          category: item.category || '기타', accountId: 'check', accountName: '체크카드',
+          type: 'expense', excludeFromBudget: false, tags: [],
+        });
+        success++;
+      } catch (e) { console.error(e); }
     }
+    alert(`${success}/${items.length}건 등록 완료!`);
   };
 
-  const resetForm = () => {
-    setEditId(null);
-    setDate(new Date().toISOString().split('T')[0]);
-    setAmount('');
-    setDesc('');
-    setCategory('식비');
-    setPaymentMethod('체크카드');
-    setInputType('expense');
-  };
-
-  const exportToSheets = () => {
-    const csv = ['날짜,금액,내용,카테고리,결제수단'];
-    transactions.forEach(t => {
-      csv.push(`${t.date.toLocaleDateString()},${t.amount},${t.desc},${t.category},${t.paymentMethod}`);
+  const handleExport = () => {
+    const csv = ['날짜,금액,내용,카테고리,결제수단,태그,예산제외'];
+    (DEV_MODE ? devTransactions : transactions).forEach(t => {
+      csv.push([
+        t.date.toLocaleDateString(), t.amount, t.desc, t.category,
+        t.accountName || '체크카드', (t.tags || []).join(';'),
+        t.excludeFromBudget ? 'Y' : 'N',
+      ].join(','));
     });
-    const blob = new Blob([csv.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    const blob = new Blob(['\uFEFF' + csv.join('\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
-    a.href = url;
+    a.href = URL.createObjectURL(blob);
     a.download = `가계부_${getBusinessMonthStr(new Date())}.csv`;
     a.click();
   };
 
-  // CSV 가져오기 함수
-  const handleImportCSV = (event) => {
+  const handleImport = (event) => {
     const file = event.target.files[0];
-    if (!file) return;
-
+    if (!file || !user) return;
     const reader = new FileReader();
     reader.onload = async (e) => {
-      const text = e.target.result;
-      const lines = text.split('\n');
-      
-      let successCount = 0;
-      let errorCount = 0;
-
+      const lines = e.target.result.split('\n');
+      let success = 0, fail = 0;
       for (let i = 1; i < lines.length; i++) {
         if (!lines[i].trim()) continue;
-        
-        const values = lines[i].split(',');
-        
+        const v = lines[i].split(',');
         try {
-          // B열: 날짜
-          const dateStr = values[1]?.trim();
+          const dateStr = v[1]?.trim();
           if (!dateStr) continue;
-          
-          // C열: 금액
-          const amount = parseFloat(values[2]?.trim() || '0');
-          
-          // D열: 내용
-          const desc = values[3]?.trim() || '';
-          
-          // E열: 카테고리
-          let category = values[4]?.trim() || '기타';
-          
-          // 카테고리 매핑
-          const categoryMap = {
-            '커피': '식비', '카페': '식비', '식사': '식비', '외식': '식비', '음료': '식비', '술': '식비',
-            '택시': '교통', '버스': '교통', '지하철': '교통', '주유': '교통',
-            '쇼핑': '쇼핑', '의류': '쇼핑',
-            '영화': '문화', '도서': '문화', '취미': '문화',
-            '생활용품': '생활', '마트': '생활', '의료': '생활', '통신': '생활'
-          };
-          
-          for (let key in categoryMap) {
-            if (category.includes(key)) {
-              category = categoryMap[key];
-              break;
-            }
+          const amount = parseFloat(v[2]?.trim() || '0');
+          let cat = v[4]?.trim() || '기타';
+          for (const [k, m] of Object.entries(CSV_CATEGORY_MAP)) {
+            if (cat.includes(k)) { cat = m; break; }
           }
-          
-          // F열: 결제수단
-          let paymentMethod = values[5]?.trim() || '체크카드';
-          if (paymentMethod.includes('신용')) paymentMethod = '신용카드';
-          else if (paymentMethod.includes('이체')) paymentMethod = '이체';
-          else if (paymentMethod.includes('독서')) paymentMethod = '독서비';
-          else paymentMethod = '체크카드';
-          
-          // 날짜 파싱
-          const dateParts = dateStr.split('-');
-          const year = parseInt(dateParts[0]);
-          const month = parseInt(dateParts[1]) - 1;
-          const day = parseInt(dateParts[2]);
-          const dateObj = new Date(year, month, day);
-          
-          // Firebase에 저장
-          const data = {
-            date: Timestamp.fromDate(dateObj),
-            amount: amount,
-            desc: desc,
-            category: category,
-            paymentMethod: paymentMethod,
-            businessMonth: getBusinessMonthStr(dateObj),
-            businessWeek: getBusinessWeek(dateObj),
-            createdAt: Timestamp.now()
-          };
-          
-          await addDoc(collection(db, `users/${user.uid}/transactions`), data);
-          successCount++;
-          
-        } catch (error) {
-          errorCount++;
-          console.error('데이터 저장 실패:', error);
-        }
+          let pm = v[5]?.trim() || '체크카드';
+          if (pm.includes('신용')) pm = '신용카드';
+          else if (pm.includes('이체')) pm = '이체';
+          else if (pm.includes('독서')) pm = '독서비';
+          else pm = '체크카드';
+          const parts = dateStr.split('-');
+          const dateObj = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+          await addDoc(collection(db, `users/${user.uid}/transactions`), {
+            date: Timestamp.fromDate(dateObj), amount, desc: v[3]?.trim() || '',
+            category: cat, accountId: pm === '신용카드' ? 'credit' : pm === '이체' ? 'transfer' : pm === '독서비' ? 'book' : 'check',
+            accountName: pm, type: amount < 0 ? 'income' : 'expense',
+            excludeFromBudget: pm === '독서비', tags: [],
+            businessMonth: getBusinessMonthStr(dateObj), businessWeek: getBusinessWeek(dateObj),
+            sheetSynced: false, createdAt: Timestamp.now(),
+          });
+          success++;
+        } catch { fail++; }
       }
-      
-      alert(`✅ 가져오기 완료!\n성공: ${successCount}건\n실패: ${errorCount}건`);
-      loadTransactions(user.uid);
-      event.target.value = ''; // 파일 입력 초기화
+      alert(`가져오기 완료! 성공: ${success}건, 실패: ${fail}건`);
+      loadTransactions();
+      event.target.value = '';
     };
-    
     reader.readAsText(file, 'UTF-8');
   };
 
-  // 계산 (user가 있을 때만)
-  const currentMonth = getBusinessMonthStr(new Date());
-  const [year, month] = currentMonth.split('-').map(Number);
-  const period = getBusinessMonthPeriod(year, month - 1);
+  // Dev mode 더미 데이터
+  const now = new Date();
+  const devTransactions = [
+    { id: '1', date: now, amount: 8500, desc: '점심 김치찌개', category: '식비', accountId: 'check', accountName: '체크카드', type: 'expense', excludeFromBudget: false, tags: [], businessMonth: getBusinessMonthStr(now), businessWeek: getBusinessWeek(now) },
+    { id: '2', date: now, amount: 15000, desc: '택시', category: '교통', accountId: 'credit', accountName: '신용카드', type: 'expense', excludeFromBudget: false, tags: [], businessMonth: getBusinessMonthStr(now), businessWeek: getBusinessWeek(now) },
+    { id: '3', date: new Date(Date.now() - 86400000), amount: 100000, desc: '회식 대납', category: '식비', accountId: 'credit', accountName: '신용카드', type: 'expense', excludeFromBudget: false, tags: [], groupPayment: { total: 100000, myShare: 25000, settled: false }, businessMonth: getBusinessMonthStr(now), businessWeek: getBusinessWeek(now) },
+    { id: '4', date: new Date(Date.now() - 172800000), amount: -32000, desc: '대납 정산', category: '기타', accountId: 'check', accountName: '체크카드', type: 'income', excludeFromBudget: false, tags: ['정산'], businessMonth: getBusinessMonthStr(now), businessWeek: getBusinessWeek(now) },
+    { id: '5', date: new Date(Date.now() - 259200000), amount: 89000, desc: '여행-호텔', category: '생활', accountId: 'check', accountName: '체크카드', type: 'expense', excludeFromBudget: true, tags: ['여행'], businessMonth: getBusinessMonthStr(now), businessWeek: getBusinessWeek(now) },
+    { id: '6', date: new Date(Date.now() - 345600000), amount: 6300, desc: '스타벅스', category: '식비', accountId: 'check', accountName: '체크카드', type: 'expense', excludeFromBudget: false, tags: [], businessMonth: getBusinessMonthStr(now), businessWeek: getBusinessWeek(now) },
+    { id: '7', date: new Date(Date.now() - 432000000), amount: 45000, desc: '마트 장보기', category: '생활', accountId: 'check', accountName: '체크카드', type: 'expense', excludeFromBudget: false, tags: [], businessMonth: getBusinessMonthStr(now), businessWeek: getBusinessWeek(now) },
+  ];
+  const devAccounts = [
+    { id: 'check', name: '체크카드', type: 'checking', balance: 285000, includeInAssets: false },
+    { id: 'credit', name: '신용카드', type: 'credit_card', balance: -113000, includeInAssets: true },
+    { id: 'fixed', name: '고정비통장', type: 'checking', balance: 52300, includeInAssets: false },
+    { id: 'savings1', name: '비상금통장', type: 'savings', balance: 1200000, includeInAssets: true },
+    { id: 'savings2', name: '주택청약', type: 'savings', balance: 2400000, includeInAssets: true },
+    { id: 'savings3', name: '청년도약', type: 'savings', balance: 5600000, includeInAssets: true },
+    { id: 'invest1', name: '주식', type: 'investment', balance: 1850000, includeInAssets: true },
+    { id: 'invest2', name: '채권', type: 'investment', balance: 800000, includeInAssets: true },
+    { id: 'invest3', name: '코인', type: 'investment', balance: 375000, includeInAssets: true },
+  ];
+  const devBudget = { totalBudget: 500000, categoryBudgets: { '식비': 200000, '교통': 50000, '쇼핑': 100000, '문화': 50000, '생활': 70000, '기타': 30000 } };
+  const devRecurring = [
+    { id: '1', desc: 'Gemini', amount: 29000, dayOfMonth: 15, category: '생활', isActive: true },
+    { id: '2', desc: '쿠팡', amount: 7900, dayOfMonth: 20, category: '생활', isActive: true },
+    { id: '3', desc: '휴대폰비', amount: 42640, dayOfMonth: 25, category: '생활', isActive: true },
+    { id: '4', desc: '굿노트', amount: 14000, dayOfMonth: 10, category: '문화', isActive: true },
+  ];
+  const devUser = { displayName: '테스트 사용자', email: 'test@test.com', photoURL: null };
 
-  const totalBudget = 500000;
-  const totalSpent = transactions
-    .filter(t => t.amount > 0 && t.paymentMethod !== '독서비')
-    .reduce((sum, t) => sum + t.amount, 0);
-  const remaining = totalBudget - totalSpent;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const daysLeft = Math.max(1, Math.ceil((period.end - today) / (1000 * 60 * 60 * 24)));
-  const dailyAvailable = Math.round(remaining / daysLeft);
-  const percent = Math.round((totalSpent / totalBudget) * 100);
+  const tx = DEV_MODE ? devTransactions : transactions;
+  const acc = DEV_MODE ? devAccounts : accounts;
+  const bgt = DEV_MODE ? devBudget : budget;
+  const rec = DEV_MODE ? devRecurring : recurring;
+  const usr = DEV_MODE ? devUser : user;
 
-  const todayStart = new Date(today);
-  const todayEnd = new Date(today);
-  todayEnd.setHours(23, 59, 59, 999);
-  const todaySpent = transactions
-    .filter(t => t.date >= todayStart && t.date <= todayEnd && t.amount > 0)
-    .reduce((sum, t) => sum + t.amount, 0);
-
-  const currentWeek = getBusinessWeek(new Date());
-  const thisWeekTransactions = transactions
-    .filter(t => {
-      const week = getBusinessWeek(t.date);
-      return week === currentWeek && t.amount > 0;
-    })
-    .sort((a, b) => b.amount - a.amount)
-    .slice(0, 5);
-
-  const getWittyMessage = () => {
-    if (thisWeekTransactions.length === 0) return null;
-    const topSpend = thisWeekTransactions[0];
-    const randomMsg = wittyMessages[Math.floor(Math.random() * wittyMessages.length)];
-    return randomMsg(topSpend.amount, topSpend.desc);
-  };
-
-  const getDailyChartData = () => {
-    const dailyData = {};
-    const start = new Date(period.start);
-    const end = new Date(period.end);
-    
-    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-      const key = d.toISOString().split('T')[0];
-      dailyData[key] = 0;
-    }
-    
-    transactions.filter(t => t.amount > 0).forEach(t => {
-      const key = t.date.toISOString().split('T')[0];
-      if (dailyData[key] !== undefined) {
-        dailyData[key] += t.amount;
-      }
-    });
-    
-    return {
-      labels: Object.keys(dailyData).map(d => d.slice(5)),
-      datasets: [{
-        label: '일별 지출',
-        data: Object.values(dailyData),
-        borderColor: darkMode ? '#FF8787' : '#FF6B6B',
-        backgroundColor: darkMode ? 'rgba(255, 135, 135, 0.1)' : 'rgba(255, 107, 107, 0.1)',
-        tension: 0.4
-      }]
-    };
-  };
-
-  const getCategoryChartData = () => {
-    const categoryData = {};
-    transactions.filter(t => t.amount > 0).forEach(t => {
-      categoryData[t.category] = (categoryData[t.category] || 0) + t.amount;
-    });
-    
-    return {
-      labels: Object.keys(categoryData),
-      datasets: [{
-        data: Object.values(categoryData),
-        backgroundColor: [
-          '#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F'
-        ]
-      }]
-    };
-  };
-
-  // 로딩 화면
-  if (loading) {
-    return <div className="loading">로딩 중...</div>;
+  // 로딩 (스켈레톤)
+  if (!DEV_MODE && authLoading) {
+    return (
+      <div className="loading-screen">
+        <div className="skeleton skeleton-card" />
+        <div className="skeleton skeleton-row" />
+        <div className="skeleton skeleton-row" />
+        <div className="skeleton skeleton-row" />
+      </div>
+    );
   }
 
   // 로그인 화면
-  if (!user) {
+  if (!DEV_MODE && !user) {
     return (
       <div className="login-screen">
         <div className="login-card">
-          <h1>🧚 소비통제요정</h1>
-          <p>당신의 지출을 현명하게 관리해드립니다</p>
-          <button onClick={handleLogin} className="google-login-btn">
+          <h1>소비통제요정</h1>
+          <p>스마트한 소비 습관, 든든한 자산관리</p>
+          <button onClick={login} className="google-login-btn">
             <svg viewBox="0 0 24 24" width="20" height="20">
               <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
               <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
@@ -434,342 +224,37 @@ function App() {
     );
   }
 
-  // 렌더링 함수들
-  const renderHome = () => (
-    <div className="tab-content">
-      <div className="header">
-        <div className="user-info">
-          <img src={user.photoURL} alt="profile" className="profile-pic" />
-          <span>안녕하세요, {user.displayName?.split(' ')[0] || '사용자'}님</span>
-        </div>
-      </div>
-
-      {getWittyMessage() && (
-        <div className="witty-message">
-          💭 {getWittyMessage()}
-        </div>
-      )}
-
-      <div className="card main-card">
-        <div className="card-header">
-          <span className="badge">{currentMonth}</span>
-          <span>소진율 {percent}%</span>
-        </div>
-        
-        <div className="progress-bar">
-          <div className="progress-fill" style={{ width: `${Math.min(percent, 100)}%` }}></div>
-        </div>
-
-        <div className="dashboard-grid">
-          <div className="dashboard-item">
-            <span className="label">📌 월 예산</span>
-            <span className="value">{totalBudget.toLocaleString()}</span>
-          </div>
-          <div className="dashboard-item">
-            <span className="label">💸 사용액</span>
-            <span className="value">{totalSpent.toLocaleString()}</span>
-          </div>
-        </div>
-
-        <div className="summary">
-          <div>
-            <span>💰 남은 예산</span>
-            <span className="big">{remaining.toLocaleString()}원</span>
-          </div>
-          <div>
-            <span>📅 하루 권장</span>
-            <span className="big yellow">{dailyAvailable.toLocaleString()}원</span>
-          </div>
-        </div>
-      </div>
-
-      <div className="card today-card">
-        <h3>📅 오늘 ({today.getMonth() + 1}월 {today.getDate()}일)</h3>
-        <div className="today-amount">
-          <span>지출: {todaySpent.toLocaleString()}원</span>
-        </div>
-      </div>
-
-      <div className="card">
-        <h3>📝 최근 내역</h3>
-        <div className="history-list">
-          {transactions.slice(0, 5).map(t => (
-            <div key={t.id} className="history-item" onClick={() => handleEdit(t)}>
-              <div>
-                <div className="desc">{t.desc}</div>
-                <div className="meta">
-                  <span className={`method ${t.paymentMethod}`}>{t.paymentMethod}</span>
-                  {t.date.toLocaleDateString('ko-KR', { month: '2-digit', day: '2-digit' })} · {t.category}
-                </div>
-              </div>
-              <div className={`amount ${t.amount < 0 ? 'income' : ''}`}>
-                {t.amount < 0 ? '+' : '-'}{Math.abs(t.amount).toLocaleString()}
-              </div>
-            </div>
-          ))}
-          {transactions.length === 0 && (
-            <p className="empty">아직 기록이 없습니다</p>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-
-  const renderStats = () => (
-    <div className="tab-content">
-      <h2>📊 통계</h2>
-
-      <div className="card">
-        <div className="collapsible-header" onClick={() => setShowDailyChart(!showDailyChart)}>
-          <h3>📈 일별 지출 추세</h3>
-          <span>{showDailyChart ? '▼' : '▶'}</span>
-        </div>
-        {showDailyChart && (
-          <div className="chart-container">
-            <Line data={getDailyChartData()} options={{ responsive: true, maintainAspectRatio: true }} />
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <div className="collapsible-header" onClick={() => setShowCategoryChart(!showCategoryChart)}>
-          <h3>🎯 카테고리별 지출</h3>
-          <span>{showCategoryChart ? '▼' : '▶'}</span>
-        </div>
-        {showCategoryChart && (
-          <div className="chart-container">
-            <Doughnut data={getCategoryChartData()} options={{ responsive: true, maintainAspectRatio: true }} />
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <div className="collapsible-header" onClick={() => setShowTopSpending(!showTopSpending)}>
-          <h3>💸 이번 주 가장 큰 지출 TOP 5</h3>
-          <span>{showTopSpending ? '▼' : '▶'}</span>
-        </div>
-        {showTopSpending && (
-          <div className="top-spending-list">
-            {thisWeekTransactions.map((t, idx) => (
-              <div key={t.id} className="top-spending-item">
-                <span className="rank">{idx + 1}</span>
-                <div className="info">
-                  <div className="desc">{t.desc}</div>
-                  <div className="date">{t.date.toLocaleDateString('ko-KR', { month: '2-digit', day: '2-digit' })}</div>
-                </div>
-                <div className="amount">-{t.amount.toLocaleString()}원</div>
-              </div>
-            ))}
-            {thisWeekTransactions.length === 0 && (
-              <p className="empty">이번 주 지출이 없습니다</p>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className="card insight-card">
-        <h3>💡 절약 인사이트</h3>
-        <div className="insights">
-          {percent > 100 && <p>⚠️ 예산을 {percent - 100}% 초과했어요!</p>}
-          {percent <= 80 && <p>💪 훌륭해요! 예산의 {100 - percent}%를 아꼈어요!</p>}
-          {dailyAvailable < 10000 && <p>🎯 하루 권장 지출이 {dailyAvailable.toLocaleString()}원이에요. 신중하게!</p>}
-        </div>
-      </div>
-    </div>
-  );
-
-  const renderInput = () => (
-    <div className="tab-content">
-      <div className="card">
-        <h2>💰 새 기록 추가</h2>
-        <form onSubmit={handleSubmit}>
-          <input 
-            type="date" 
-            value={date} 
-            onChange={(e) => setDate(e.target.value)}
-            required 
-          />
-
-          <div className="payment-methods">
-            <label>💳 결제수단</label>
-            <div className="btn-group">
-              {['체크카드', '신용카드', '이체', '독서비'].map(method => (
-                <label key={method} className={paymentMethod === method ? 'active' : ''}>
-                  <input
-                    type="radio"
-                    value={method}
-                    checked={paymentMethod === method}
-                    onChange={(e) => setPaymentMethod(e.target.value)}
-                  />
-                  {method}
-                </label>
-              ))}
-            </div>
-            <small>* 독서비는 예산 차감 제외</small>
-          </div>
-
-          <div className="btn-group type-group">
-            <label className={inputType === 'expense' ? 'active' : ''}>
-              <input
-                type="radio"
-                value="expense"
-                checked={inputType === 'expense'}
-                onChange={(e) => setInputType(e.target.value)}
-              />
-              지출 (-)
-            </label>
-            <label className={inputType === 'income' ? 'active' : ''}>
-              <input
-                type="radio"
-                value="income"
-                checked={inputType === 'income'}
-                onChange={(e) => setInputType(e.target.value)}
-              />
-              수입/취소 (+)
-            </label>
-          </div>
-
-          <div className="money-buttons">
-            {[1000, 5000, 10000, 50000].map(val => (
-              <button 
-                key={val}
-                type="button" 
-                onClick={() => setAmount(String((Number(amount) || 0) + val))}
-              >
-                +{(val/1000)}천
-              </button>
-            ))}
-            <button type="button" onClick={() => setAmount('')} className="clear">C</button>
-          </div>
-
-          <input
-            type="number"
-            placeholder="금액"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            required
-            className="amount-input"
-          />
-
-          <div className="row">
-            <input
-              type="text"
-              placeholder="내용"
-              value={desc}
-              onChange={(e) => setDesc(e.target.value)}
-              required
-            />
-            <select value={category} onChange={(e) => setCategory(e.target.value)}>
-              {categories.map(cat => (
-                <option key={cat} value={cat}>{cat}</option>
-              ))}
-            </select>
-          </div>
-
-          <button type="submit" className="submit-btn">
-            {editId ? '✏️ 수정하기' : '✅ 기록하기'}
-          </button>
-          
-          {editId && (
-            <>
-              <button type="button" onClick={handleDelete} className="delete-btn">🗑️삭제</button>
-              <button type="button" onClick={resetForm} className="cancel-btn">취소</button>
-            </>
-          )}
-        </form>
-      </div>
-    </div>
-  );
-
-  const renderSettings = () => (
-    <div className="tab-content">
-      <div className="card">
-        <h3>프로필</h3>
-        <div className="profile-section">
-          <img src={user.photoURL} alt="profile" className="profile-pic-large" />
-          <p className="profile-name">{user.displayName}</p>
-          <p className="profile-email">{user.email}</p>
-          <button onClick={handleLogout} className="logout-btn">로그아웃</button>
-        </div>
-      </div>
-
-      <div className="card">
-        <h3>앱 설정</h3>
-        <div className="setting-item">
-          <span>🌙 다크모드</span>
-          <label className="switch">
-            <input 
-              type="checkbox" 
-              checked={darkMode} 
-              onChange={(e) => setDarkMode(e.target.checked)}
-            />
-            <span className="slider"></span>
-          </label>
-        </div>
-      </div>
-
-      <div className="card">
-        <h3>데이터 관리</h3>
-        <label htmlFor="csv-import" className="action-btn" style={{cursor: 'pointer'}}>
-          📥 CSV 가져오기 (구글시트 데이터)
-        </label>
-        <input 
-          id="csv-import"
-          type="file" 
-          accept=".csv" 
-          onChange={handleImportCSV}
-          style={{display: 'none'}}
-        />
-        <button onClick={exportToSheets} className="action-btn">
-          📤 CSV로 내보내기
-        </button>
-      </div>
-
-      <div className="card">
-        <p className="version">📱 소비통제요정 v1.0.0</p>
-      </div>
-    </div>
-  );
-
   return (
     <div className="app">
       <div className="content">
-        {currentTab === 'home' && renderHome()}
-        {currentTab === 'stats' && renderStats()}
-        {currentTab === 'input' && renderInput()}
-        {currentTab === 'settings' && renderSettings()}
+        {currentTab === 'home' && (
+          <HomeTab user={usr} transactions={tx} budget={bgt} recurring={rec}
+            onEdit={handleEdit} onDelete={handleDelete} onSettle={handleSettle} onTabChange={handleTabChange} />
+        )}
+        {currentTab === 'stats' && (
+          <StatsTab transactions={tx} budget={bgt} darkMode={darkMode} />
+        )}
+        {currentTab === 'assets' && (
+          <AssetsTab accounts={acc} transactions={tx} userId={userId} onUpdateAccount={updateAccount} />
+        )}
+        {currentTab === 'settings' && (
+          <SettingsTab user={usr} darkMode={darkMode} setDarkMode={setDarkMode}
+            budget={bgt} recurring={rec}
+            onUpdateBudget={updateTotalBudget} onUpdateCategoryBudget={updateCategoryBudget}
+            onAddRecurring={addRecurring} onRemoveRecurring={removeRecurring} onEditRecurring={editRecurring}
+            accounts={acc} onAddAccount={addAccount} onUpdateAccount={updateAccount} onDeleteAccount={deleteAccount}
+            onExport={handleExport} onImport={handleImport} onLogout={logout} onBulkAdd={handleBulkAdd} />
+        )}
       </div>
 
-      <nav className="bottom-nav">
-        <button 
-          className={currentTab === 'home' ? 'active' : ''} 
-          onClick={() => setCurrentTab('home')}
-        >
-          <span className="icon">🏠</span>
-          <span className="label">홈</span>
-        </button>
-        <button 
-          className={currentTab === 'stats' ? 'active' : ''} 
-          onClick={() => setCurrentTab('stats')}
-        >
-          <span className="icon">📊</span>
-          <span className="label">통계</span>
-        </button>
-        <button 
-          className={currentTab === 'input' ? 'active' : ''} 
-          onClick={() => { setCurrentTab('input'); resetForm(); }}
-        >
-          <span className="icon">➕</span>
-          <span className="label">입력</span>
-        </button>
-        <button 
-          className={currentTab === 'settings' ? 'active' : ''} 
-          onClick={() => setCurrentTab('settings')}
-        >
-          <span className="icon">⚙️</span>
-          <span className="label">설정</span>
-        </button>
-      </nav>
+      <BottomSheet isOpen={showInputSheet}
+        onClose={() => { setShowInputSheet(false); setEditTx(null); }}
+        title={editTx ? '거래 수정' : '새 거래'}>
+        <InputTab accounts={acc} onSubmit={handleSubmit} editTransaction={editTx}
+          onCancel={() => { setShowInputSheet(false); setEditTx(null); }} />
+      </BottomSheet>
+
+      <BottomNav currentTab={currentTab} onTabChange={handleTabChange} />
     </div>
   );
 }
